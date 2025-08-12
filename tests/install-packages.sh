@@ -83,6 +83,9 @@ apt_packages=(
 	libdb-dev
 	libfmt-dev
 	libfuse3-dev
+	libgnutls28-dev
+	libgmp-dev
+	libidn2-dev
 	libgoogle-perftools-dev
 	libgtest-dev
 	libisal-dev
@@ -90,11 +93,14 @@ apt_packages=(
 	libpam0g-dev
 	libspdlog-dev
 	libsystemd-dev
+	libtasn1-6-dev
 	libthrift-dev
 	libtirpc-dev
+	libunistring-dev
 	liburcu-dev
 	libyaml-cpp-dev
 	netcat-openbsd
+	nettle-dev
 	python3-venv
 	uuid-dev
 	zlib1g-dev

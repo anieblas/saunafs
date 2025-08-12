@@ -8,6 +8,7 @@
     "boost-system",
     "fmt",
     "gtest",
+    "libgnutls",
     "prometheus-cpp",
     "spdlog"
   ],

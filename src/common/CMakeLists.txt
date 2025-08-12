@@ -21,6 +21,20 @@ shared_add_library(sfscommon ${COMMON_SOURCES})
 shared_target_link_libraries(sfscommon STATIC sfserr SHARED sfserr_pic)
 shared_target_link_libraries(sfscommon STATIC slogger SHARED slogger_pic)
 
+# ---- GnuTLS (via vcpkg pkg-config) ----
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(GNUTLS REQUIRED gnutls)
+message(STATUS "GnuTLS via vcpkg: includes=${GNUTLS_INCLUDE_DIRS}, libs=${GNUTLS_LIBRARIES}, libdirs=${GNUTLS_LIBRARY_DIRS}")
+
+# Propagate include dirs to consumers
+target_include_directories(sfscommon PUBLIC ${GNUTLS_INCLUDE_DIRS})
+
+# Add vcpkg lib directories so -lgnutls, -lnettle, etc. are found
+target_link_directories(sfscommon PUBLIC ${GNUTLS_LIBRARY_DIRS})
+
+# Link libraries (gnutls and its deps as provided by pkg-config)
+shared_target_link_libraries(sfscommon ${GNUTLS_LIBRARIES})
+
 if (HAVE_CRCUTIL)
   # Use crcutil Library
   include_directories(SYSTEM ${CRCUTIL_INCLUDE_DIRS}) # skip compiler warnings for external crcutil headers
