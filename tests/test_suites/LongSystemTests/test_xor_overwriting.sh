@@ -1,0 +1,1 @@
+source test_suites/TestTemplates/test_xor_overwriting.inc
