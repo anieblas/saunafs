@@ -180,7 +180,7 @@ pipeline {
         }
         stage('Build and test') {
             parallel {
-                stage('Build and run unittests (Ubuntu 24.04)') {
+                stage('Run special tests (Ubuntu 24.04)') {
                     agent {label 'unittests'}
                     stages {
                         stage("Checkout source") {
@@ -188,7 +188,7 @@ pipeline {
                                 checkout scm
                             }
                         }
-                        stage("Build and test") {
+                        stage("Build and unit test") {
                             steps {
                                 sh """
                                     export PATH="/usr/lib/ccache:$PATH"
@@ -206,7 +206,6 @@ pipeline {
                                          -DENABLE_URAFT=ON \
                                          -DGSH_CAN_HOST_LOCAL_FS=ON \
                                          -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-                                         -DCMAKE_INSTALL_PREFIX="../install/saunafs/" \
                                          -DENABLE_TESTS=ON \
                                          -DCODE_COVERAGE=OFF \
                                          -DSAUNAFS_TEST_POINTER_OBFUSCATION=ON \
@@ -219,6 +218,28 @@ pipeline {
                                     ./unittests || true
                                 """
                                 publishJunit("build/src/unittests/*test_detail.xml")
+                            }
+                        }
+                        stage("Build and run rebalancing tests") {
+                            steps {
+                                sh """
+                                    export PATH="/usr/lib/ccache:$PATH"
+                                    cd build
+                                    sudo nice make -j\$((\$(nproc) / 2)) install
+                                    cd ..
+                                    cd install/saunafs/bin
+                                    ./saunafs-tests --gtest_filter="RebalancingTests*" --gtest_output="xml:./rebalance_test_detail.xml" || true
+                                    sudo cat set_saunafs_constants.sh
+                                    cd ..
+                                    cd ..
+                                    cd ..
+                                    cd build/tests
+                                   ./saunafs-tests --gtest_filter="RebalancingTests*" --gtest_output="xml:./rebalance_test_detail.xml" || true
+                                    sudo cat /etc/saunafs_tests.conf
+                                    sudo cat set_saunafs_constants.sh
+                                """
+                                publishJunit("install/saunafs/bin/*test_detail.xml")
+                                publishJunit("build/tests/*test_detail.xml")
                             }
                         }
                     }
