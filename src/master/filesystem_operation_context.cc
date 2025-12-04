@@ -28,14 +28,14 @@ FilesystemOperationContext::FilesystemOperationContext(
 
 FilesystemOperationContext::FilesystemOperationContext(
     std::unique_ptr<kv::IReadWriteTransaction> txn)
-    : rwTransaction_(std::move(txn)) {}
+    : rwTransaction_(std::move(txn)), transactionType_(TransactionType::kReadWrite) {}
 
 bool FilesystemOperationContext::hasTransaction() const {
-	return rwTransaction_ != nullptr || roTransaction_ != nullptr;
+	return transactionType_ != TransactionType::kNone;
 }
 
 bool FilesystemOperationContext::hasReadWriteTransaction() const {
-	return rwTransaction_ != nullptr;
+	return transactionType_ == TransactionType::kReadWrite;
 }
 
 kv::IReadOnlyTransaction *FilesystemOperationContext::getReadOnlyTransaction() const {

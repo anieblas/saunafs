@@ -30,12 +30,24 @@ class IReadWriteTransaction;
 }  // namespace kv
 
 /// Context for filesystem operations that may require database transactions.
-/// This object carries the current transaction and operation metadata.
-/// Master ignores the transaction, MDS uses it for FDB access.
+///
+/// This class provides an optional transaction context that can be propagated through the call
+/// stack during filesystem operations. It enables grouping multiple database operations into a
+/// single atomic unit, ensuring consistency and improving performance.
+///
+/// Usage patterns:
+/// - **In-memory implementation** (Master, Shadows): Transactions are not used; the context
+///   remains empty and is effectively ignored.
+/// - **Distributed implementations** (e.g., FoundationDB-based MDS): The context carries an
+///   active transaction, allowing efficient batching and atomic commits.
+///
+/// The class supports both read-only and read-write transactions, with move-only semantics
+/// to ensure proper ownership of transaction resources.
 class FilesystemOperationContext {
 public:
 	/// Type of transaction required for this operation
 	enum class TransactionType : std::uint8_t {
+		kNone,      ///< No transaction
 		kReadOnly,  ///< Read-only transaction
 		kReadWrite  ///< Read-write transaction
 	};
@@ -70,9 +82,6 @@ public:
 	/// Get the read-write transaction (null if none or read-only)
 	kv::IReadWriteTransaction *getReadWriteTransaction() const;
 
-	/// Set the transaction type hint for lazy creation
-	void setTransactionType(TransactionType type) { transactionType_ = type; }
-
 	/// Get the transaction type hint
 	TransactionType getTransactionType() const { return transactionType_; }
 
@@ -84,5 +93,5 @@ private:
 	std::unique_ptr<kv::IReadOnlyTransaction> roTransaction_ = nullptr;
 
 	/// Hint about what transaction type to create if lazy initialization is needed
-	TransactionType transactionType_ = TransactionType::kReadWrite;
+	TransactionType transactionType_ = TransactionType::kNone;
 };
