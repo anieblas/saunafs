@@ -459,6 +459,10 @@ public:
 	/// @brief Returns whether the buffer is currently being updated (reading from socket).
 	bool isBeingUpdated() const;
 
+	uint16_t repliedBlocks{0};
+	size_t currentBlocks() const { return writeInfo_.size(); }
+	std::vector<WriteInfo> &getWriteInfoVector() { return writeInfo_; }
+
 protected:
 	const size_t headerSize_;  ///< The size of the header.
 	const size_t numBlocks_;   ///< The number of blocks.

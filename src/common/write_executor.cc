@@ -184,5 +184,7 @@ void WriteExecutor::increaseUnconfirmedPacketCount() {
 WriteExecutor::Status WriteExecutor::processStatusMessage(const std::vector<uint8_t>& message) {
 	Status status;
 	cstocl::writeStatus::deserialize(message, status.chunkId, status.writeId, status.status);
+	// safs::log_warn("DAVE: ({}) Received WRITE_STATUS from chunkId {:016X}, writeId {}, status {}, server {}",
+	//                __func__, status.chunkId, status.writeId, status.status, server().toString());
 	return status;
 }

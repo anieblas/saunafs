@@ -136,9 +136,10 @@ struct ChunkserverEntry {
 	/// List of output packets waiting to be sent to the clients
 	std::list<std::unique_ptr<PacketStruct>> outputPackets;
 
-	uint64_t chunkId = 0; // R+W
-	uint32_t chunkVersion = 0; // R+W
-	ChunkPartType chunkType = slice_traits::standard::ChunkPartType(); // R
+	uint32_t pendingWriteJobs = 0;  ///< Number of pending write jobs
+	uint64_t chunkId = 0;           ///< R+W
+	uint32_t chunkVersion = 0;      ///< R+W
+	ChunkPartType chunkType = slice_traits::standard::ChunkPartType();  // R
 
 	ChunkserverEntry(int socket, JobPool *workerJobPool, uint16_t maxBlocksPerHddReadJob,
 	                 uint16_t maxParallelHddReadJobs, uint16_t maxBlocksPerHddWriteJob);
@@ -151,6 +152,8 @@ struct ChunkserverEntry {
 
 	/// Destructor: closes the sockets.
 	~ChunkserverEntry();
+
+	void clearCompletedWriteHLO();
 
 	/// Returns whether the last header type was SAU_CLTOCS_WRITE_DATA.
 	inline bool isLastHeaderTypeWriteData();
@@ -364,8 +367,9 @@ struct ChunkserverEntry {
 	void closeJobs();
 
 private:
+	uint16_t maxBlocksPerHddWriteJob_;  ///< Max blocks per HDD write job
 	/// Write operation related data
-	std::unique_ptr<WriteHighLevelOp> writeHLO_;
+	std::list<std::unique_ptr<WriteHighLevelOp>> writeHLOs_;
 	/// Read operation related data
 	std::unique_ptr<ReadHighLevelOp> readHLO_;
 	/// Get blocks operation related data

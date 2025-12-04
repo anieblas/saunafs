@@ -204,6 +204,9 @@ void NetworkWorkerThread::servePoll() {
 	std::unique_lock lock(csservheadLock);
 	for (auto& entry : csservEntries) {
 		ChunkserverEntry* eptr = &entry;
+
+		eptr->clearCompletedWriteHLO();
+
 		if (entry.pDescPos >= 0
 				&& (pdesc[entry.pDescPos].revents & (POLLERR | POLLHUP))) {
 			entry.state = ChunkserverEntry::State::Close;

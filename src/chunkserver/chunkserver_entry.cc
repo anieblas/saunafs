@@ -60,10 +60,11 @@ static constexpr uint8_t kConnectRetries = 10;
 ChunkserverEntry::ChunkserverEntry(int socket, JobPool *workerJobPool,
                                    uint16_t maxBlocksPerHddReadJob, uint16_t maxParallelHddReadJobs,
                                    uint16_t maxBlocksPerHddWriteJob)
-    : workerJobPool(workerJobPool), sock(socket) {
+    : workerJobPool(workerJobPool),
+      sock(socket),
+      maxBlocksPerHddWriteJob_(maxBlocksPerHddWriteJob) {
 	inputPacket.bytesLeft = PacketHeader::kSize;
 	inputPacket.startPtr = headerBuffer;
-	writeHLO_ = std::make_unique<WriteHighLevelOp>(this, maxBlocksPerHddWriteJob);
 	readHLO_ =
 	    std::make_unique<ReadHighLevelOp>(this, maxBlocksPerHddReadJob, maxParallelHddReadJobs);
 	getBlocksHLO_ = std::make_unique<GetBlocksHighLevelOp>(this);
@@ -72,6 +73,7 @@ ChunkserverEntry::ChunkserverEntry(int socket, JobPool *workerJobPool,
 ChunkserverEntry::~ChunkserverEntry() {
 	if (sock >= 0) { tcpclose(sock); }
 	if (fwdSocket >= 0) { tcpclose(fwdSocket); }
+	assert(writeHLOs_.empty());
 }
 
 // Packet/connection related
@@ -198,9 +200,9 @@ void ChunkserverEntry::retryConnect() {
 // common - delayed close
 
 void ChunkserverEntry::checkAndApplyClosed() {
-	if (writeHLO_->pendingDelayedJobs() == 0 && readHLO_->pendingDelayedJobs() == 0 &&
+	if (pendingWriteJobs == 0 && readHLO_->pendingDelayedJobs() == 0 &&
 	    getBlocksHLO_->pendingDelayedJobs() == 0) {
-		writeHLO_->cleanup();
+		if (writeHLOs_.size() == 1) { writeHLOs_.back()->cleanup(); }
 		readHLO_->cleanup();
 
 		state = State::Closed;
@@ -299,6 +301,15 @@ bool ChunkserverEntry::isLastHeaderTypeWriteData() {
 	return getTypeAndLengthFromHeader(headerBuffer).first == SAU_CLTOCS_WRITE_DATA;
 }
 
+void ChunkserverEntry::clearCompletedWriteHLO() {
+	while (!writeHLOs_.empty() && writeHLOs_.front()->isCompleted()) {
+		safs::log_info("DAVE: ({}) Cleaning up completed WriteHLO for chunkId {:016X}", __func__,
+		               writeHLOs_.front()->chunkId());
+		writeHLOs_.front()->cleanup();
+		writeHLOs_.pop_front();
+	}
+}
+
 void ChunkserverEntry::createAttachedWriteStatus(uint64_t targetChunkId, uint8_t status,
                                                  uint32_t writeId) {
 	std::vector<uint8_t> buffer;
@@ -341,7 +352,9 @@ void ChunkserverEntry::writeInit(const uint8_t *data, PacketHeader::Type type,
 		state = State::WriteLast;
 	}
 
-	writeHLO_->setup(chunkId, chunkVersion, chunkType);
+	// Setup write HLO
+	writeHLOs_.emplace_back(std::make_unique<WriteHighLevelOp>(this, maxBlocksPerHddWriteJob_));
+	writeHLOs_.back()->setup(chunkId, chunkVersion, chunkType);
 }
 
 void ChunkserverEntry::writeData(const uint8_t *data, PacketHeader::Type type,
@@ -364,8 +377,15 @@ void ChunkserverEntry::writeData(const uint8_t *data, PacketHeader::Type type,
 		return;
 	}
 
+	if (writeHLOs_.empty()) {
+		safs::log_warn("Received WRITE_DATA message without prior WRITE_INIT (chunkId={:016X})",
+		               opChunkId);
+		state = State::Close;
+		return;
+	}
+
 	uint8_t status = SAUNAFS_STATUS_OK;
-	if (!writeHLO_->isLastHeaderSizeValid()) {
+	if (!writeHLOs_.back()->isLastHeaderSizeValid()) {
 		status = SAUNAFS_ERROR_WRONGSIZE;
 	} else if (opChunkId != chunkId) {
 		status = SAUNAFS_ERROR_WRONGCHUNKID;
@@ -377,7 +397,7 @@ void ChunkserverEntry::writeData(const uint8_t *data, PacketHeader::Type type,
 		return;
 	}
 
-	writeHLO_->processWriteDataBlock(blocknum, opOffset, opSize, writeId, crc);
+	writeHLOs_.back()->processWriteDataBlock(blocknum, opOffset, opSize, writeId, crc);
 }
 
 void ChunkserverEntry::writeStatus(const uint8_t *data, PacketHeader::Type type,
@@ -402,7 +422,14 @@ void ChunkserverEntry::writeStatus(const uint8_t *data, PacketHeader::Type type,
 		writeId = 0;
 	}
 
-	writeHLO_->updateUsingWriteStatusAndReply(status, writeId);
+	if (writeHLOs_.empty()) {
+		safs::log_warn("Received WRITE_DATA message without prior WRITE_INIT (chunkId={:016X})",
+		               opChunkId);
+		state = State::Close;
+		return;
+	}
+
+	writeHLOs_.back()->updateUsingWriteStatusAndReply(status, writeId);
 }
 
 void ChunkserverEntry::writeEnd(const uint8_t *data, uint32_t length) {
@@ -425,10 +452,17 @@ void ChunkserverEntry::writeEnd(const uint8_t *data, uint32_t length) {
 		return;
 	}
 
-	if (!writeHLO_->isCompleted() || !outputPackets.empty()) {
+	if (writeHLOs_.empty()) {
+		safs::log_warn("Received WRITE_DATA message without prior WRITE_INIT (chunkId={:016X})",
+		               opChunkId);
+		state = State::Close;
+		return;
+	}
+
+	if (!writeHLOs_.back()->trySeal() || !outputPackets.empty()) {
 		/*
 		 * WRITE_END received too early:
-		 * !writeHLO_->isCompleted() -- some write data not yet processed
+		 * !writeHLOs_.back()->trySeal() -- some write data not yet replied
 		 * !outputPackets.empty() -- there is a status being sent
 		 */
 		// TODO(msulikowski) temporary syslog message. May be useful until this
@@ -443,8 +477,11 @@ void ChunkserverEntry::writeEnd(const uint8_t *data, uint32_t length) {
 		fwdSocket = kInvalidSocket;
 	}
 
-	// All went fine, cleanup
-	writeHLO_->cleanup();
+	if (writeHLOs_.back()->isCompleted()) {
+		// Everything done, cleanup
+		writeHLOs_.back()->cleanup();
+		writeHLOs_.pop_back();
+	}
 	state = State::Idle;
 }
 
@@ -570,13 +607,13 @@ void ChunkserverEntry::outputCheckReadFinished() {
 }
 
 bool ChunkserverEntry::isChunkOpen() {
-	if (writeHLO_->isChunkOpen() && readHLO_->isChunkOpen()) {
+	if (!writeHLOs_.empty() && writeHLOs_.back()->isChunkOpen() && readHLO_->isChunkOpen()) {
 		safs::log_warn(
 		    "({}) Both write and read chunk handles are open for chunk {:016X} and {:016X}",
-		    __func__, writeHLO_->chunkId(), readHLO_->chunkId());
+		    __func__, writeHLOs_.back()->chunkId(), readHLO_->chunkId());
 	}
 
-	return writeHLO_->isChunkOpen() || readHLO_->isChunkOpen();
+	return (!writeHLOs_.empty() && writeHLOs_.back()->isChunkOpen()) || readHLO_->isChunkOpen();
 }
 
 void ChunkserverEntry::closeJobs() {
@@ -585,8 +622,17 @@ void ChunkserverEntry::closeJobs() {
 	if (readHLO_->prepareForDelayedClose()) {
 		readHLO_->delayedClose();
 		state = State::CloseWait;
-	} else if (writeHLO_->isWriteJobBeingProcessed()) {
-		writeHLO_->delayedClose();
+	} else if (!writeHLOs_.empty()) {
+		for (auto &writeHLO : writeHLOs_) {
+			writeHLO->delayedClose();
+		}
+
+		if (pendingWriteJobs == 0) {
+			checkAndApplyClosed();
+			return;
+		}
+
+		// There are pending write jobs
 		state = State::CloseWait;
 	} else if (getBlocksHLO_->isRunning()) {
 		getBlocksHLO_->delayedClose();
@@ -761,7 +807,7 @@ bool ChunkserverEntry::readHeader(int socket, PacketStruct &packet, uint8_t *hea
 	}
 
 	if (type == SAU_CLTOCS_WRITE_DATA) {
-		writeHLO_->prepareForNewWriteData(mustForward, headerBuffer);
+		writeHLOs_.back()->prepareForNewWriteData(mustForward, headerBuffer);
 		// No need to set up packet.startPtr here; writeHLO_'s input buffer will be used to receive
 		// the data instead of packet's buffer.
 	} else {
@@ -782,7 +828,7 @@ bool ChunkserverEntry::readHeader(int socket, PacketStruct &packet, uint8_t *hea
 		fwdOutputPacket.bytesLeft = PacketHeader::kSize;
 		// Use the correct buffer for forwarding
 		if (type == SAU_CLTOCS_WRITE_DATA) {
-			fwdOutputPacket.startPtr = writeHLO_->getLastOperationHeader();
+			fwdOutputPacket.startPtr = writeHLOs_.back()->getLastOperationHeader();
 		} else {
 			fwdOutputPacket.startPtr = packet.packet.data();
 		}
@@ -801,7 +847,7 @@ bool ChunkserverEntry::readData(int socket, PacketStruct &packet) {
 
 	int bytesRead{0};
 	if (!fromForward && isLastHeaderTypeWriteData()) {
-		bytesRead = writeHLO_->readData(sock, packet.bytesLeft);
+		bytesRead = writeHLOs_.back()->readData(sock, packet.bytesLeft);
 	} else {
 		bytesRead = ::read(socket, packet.startPtr, packet.bytesLeft);
 	}
@@ -824,7 +870,7 @@ bool ChunkserverEntry::writePacket(int socket, PacketStruct &packet) {
 
 	int bytesWritten{0};
 	if (!isWriteInit && toForward && isLastHeaderTypeWriteData()) {
-		bytesWritten = writeHLO_->writeData(socket, packet.bytesLeft);
+		bytesWritten = writeHLOs_.back()->writeData(socket, packet.bytesLeft);
 	} else {
 		sassert(packet.startPtr != nullptr);
 		bytesWritten = ::write(socket, packet.startPtr, packet.bytesLeft);
@@ -851,7 +897,7 @@ void ChunkserverEntry::processPacket(PacketStruct &packet, uint8_t *headerBuf, M
 	uint32_t offsetFromSkipHeaderInForward = mustForward ? PacketHeader::kSize : 0;
 	const uint8_t *packetData{nullptr};
 	if (!fromForward && isLastHeaderTypeWriteData()) {
-		packetData = writeHLO_->getLastOperationHeader() + offsetFromSkipHeaderInForward;
+		packetData = writeHLOs_.back()->getLastOperationHeader() + offsetFromSkipHeaderInForward;
 	} else {
 		packetData = packet.packet.data() + offsetFromSkipHeaderInForward;
 	}

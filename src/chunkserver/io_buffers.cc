@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "chunkserver/network_worker_thread.h"
 #include "common/crc.h"
 
 OutputBuffer::OutputBuffer(size_t headerSize, size_t numBlocks)
@@ -266,7 +267,10 @@ void InputBuffer::clear() {
 	crcData_.clear();
 	headerBuffer_.clear();
 	writeInfo_.clear();
+
 	isBeingUpdated_ = false;
+	gAvailableWriteBufferingBlocks += repliedBlocks;
+	repliedBlocks = 0;
 }
 
 void InputBuffer::addNewWriteOperation() {

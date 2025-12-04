@@ -22,6 +22,7 @@
 #include "chunkserver/chunk_high_level_ops.h"
 
 #include "chunkserver/bgjobs.h"
+#include "chunkserver/network_worker_thread.h"
 #include "chunkserver/chunkserver_entry.h"
 #include "chunkserver/hdd_readahead.h"
 #include "chunkserver/network_stats.h"
@@ -367,8 +368,8 @@ void WriteHighLevelOp::delayedCloseCallback(uint8_t status, void * /*entry*/) {
 		setNoWriteJobBeingProcessed();
 	}
 
-	assert(pendingDelayedJobs_ > 0);
-	pendingDelayedJobs_--;
+	assert(parentPendingWriteJobs() > 0);
+	parentPendingWriteJobs()--;
 	checkAndApplyClosedOnParent();
 }
 
@@ -397,6 +398,8 @@ void WriteHighLevelOp::writeCurrentInputPacket() {
 }
 
 void WriteHighLevelOp::continueWritingIfPossible() {
+	tryInstantReply();
+
 	if (!writeDataBuffers_.empty()) {
 		// there is a write buffer ready to be written, there should not be any
 		// write jobs being processed.
@@ -415,15 +418,28 @@ void WriteHighLevelOp::writeFinishedCallback(uint8_t status, void * /*entry*/) {
 	setNoWriteJobBeingProcessed();
 
 	auto statusWithWriteIdToReply = writeDataBuffers_.front()->getStatuses();
+	auto alreadyRepliedBlocks = writeDataBuffers_.front()->repliedBlocks;
 	getWriteInputBufferPool().put(std::move(writeDataBuffers_.front()));
 	writeDataBuffers_.pop_front();
 
 	for (const auto &[status, writeId] : statusWithWriteIdToReply) {
-		updateUsingWriteStatusAndReply(status, writeId);
-		if (status != SAUNAFS_STATUS_OK) { return; }
+		if (alreadyRepliedBlocks == 0) {
+			if (!inDelayedClose_) {
+				updateUsingWriteStatusAndReply(status, writeId);
+				if (status != SAUNAFS_STATUS_OK) { return; }
+			}
+		} else {
+			// Already replied
+			alreadyRepliedBlocks--;
+		}
 	}
 
 	continueWritingIfPossible();
+
+	if (inDelayedClose_) {
+		parentPendingWriteJobs()--;
+		checkAndApplyClosedOnParent();
+	}
 }
 
 void WriteHighLevelOp::openWriteFinishedCallback(uint8_t status, void * /*entry*/) {
@@ -437,6 +453,8 @@ void WriteHighLevelOp::openWriteFinishedCallback(uint8_t status, void * /*entry*
 	// is called after job_open, which should have set writeJobWriteId to 0.
 
 	updateUsingWriteStatusAndReply(status, writeJobWriteId_);
+	// safs::log_info("DAVE: ({}) Open write finished for chunkId {:016X} with status {}",
+	// 			   __func__, chunkId_, status);
 	if (status != SAUNAFS_STATUS_OK) { return; }
 
 	isChunkOpen_ = true;
@@ -482,6 +500,7 @@ void WriteHighLevelOp::prepareForNewWriteData(bool mustForward, uint8_t *headerB
 void WriteHighLevelOp::processWriteDataBlock(uint16_t blocknum, uint32_t opOffset, uint32_t opSize,
                                              uint32_t writeId, uint32_t crc) {
 	inputBuffer_->setupLastWriteOperation(blocknum, opOffset, opSize, writeId, crc);
+	tryInstantReply();
 
 	// No write jobs in progress or current input buffer is full - write it
 	if (!isWriteJobBeingProcessed() || inputBuffer_->isFull()) { writeCurrentInputPacket(); }
@@ -501,29 +520,79 @@ ssize_t WriteHighLevelOp::writeData(int sock, size_t bytesToWrite) {
 	return inputBuffer_->writeToSocket(sock, bytesToWrite);
 }
 
-bool WriteHighLevelOp::isCompleted() const {
-	// Conditions:
-	// - no write job being processed
-	// - no partially completed writes (forward case)
-	// - no write data buffers waiting to be enqueued
-	// - no input buffer being filled (all data has been processed)
-	return !isWriteJobBeingProcessed() && partiallyCompletedWrites_.empty() &&
-	       writeDataBuffers_.empty() && inputBuffer_ == nullptr;
+bool WriteHighLevelOp::trySeal() {
+	if (inputBuffer_ != nullptr) {
+		if (inputBuffer_->isBeingUpdated()) { return false; }
+		if (inputBuffer_->currentBlocks() > inputBuffer_->repliedBlocks) {
+			return false;
+		}
+
+		for (auto buff : writeDataBuffers_) {
+			if (buff->currentBlocks() > buff->repliedBlocks) {
+				safs::log_warn(
+				    "({}) Write data buffer has un-replied blocks and input buffer is replied.",
+				    __func__);
+				return false;
+			}
+		}
+
+		// There is an input buffer, all its data has been processed and replied
+		// so we can  write it out to complete the operation
+		writeCurrentInputPacket();
+	} else {
+		// inputBuffer_ == nullptr
+		for (auto buff : writeDataBuffers_) {
+			if (buff->currentBlocks() > buff->repliedBlocks) {
+				// There is a write data buffer with un-replied blocks and no input buffer
+				return false;
+			}
+		}
+	}
+
+	if (!writeDataBuffers_.empty()) {
+		safs::log_warn("DAVE: ({}) There are still write data buffers but all blocks replied. (it is working)",
+		               __func__);
+	}
+
+	// All buffers have been replied, check partially completed writes
+	isSealed_ = partiallyCompletedWrites_.empty();
+	return isSealed_;
 }
 
 void WriteHighLevelOp::delayedClose() {
-	workerJobPool()->disableJob(writeJobId_);
-	workerJobPool()->changeCallback(
-	    writeJobId_,
-	    [this](uint8_t status, void *entry) { this->delayedCloseCallback(status, entry); },
-	    kEmptyExtra);
-
-	if (inputBuffer_ != nullptr) {
-		/// Drop the input buffer, it won't be used anymore
-		getWriteInputBufferPool().put(std::move(inputBuffer_));
+	// Only write init received - disable open write job
+	if (isOpenWriteJobBeingProcessed()) {
+		workerJobPool()->disableJob(writeJobId_);
+		workerJobPool()->changeCallback(
+		    writeJobId_,
+		    [this](uint8_t status, void *entry) { this->delayedCloseCallback(status, entry); },
+		    kEmptyExtra);
+		parentPendingWriteJobs()++;
+		return;
 	}
 
-	pendingDelayedJobs_++;
+	// Some write data jobs received, handle input buffer
+	if (inputBuffer_ != nullptr) {
+		if (inputBuffer_->repliedBlocks > 0) {
+			/// There are replied blocks in the input buffer, move it to write data buffers
+			writeDataBuffers_.emplace_back(std::move(inputBuffer_));
+		} else {
+			/// Drop the input buffer, it won't be used anymore
+			getWriteInputBufferPool().put(std::move(inputBuffer_));
+		}
+	}
+	// Input buffer is now null
+
+	// Drop write data buffers with no replied blocks
+	while (!writeDataBuffers_.empty() && writeDataBuffers_.back()->repliedBlocks == 0) {
+		getWriteInputBufferPool().put(std::move(writeDataBuffers_.back()));
+		writeDataBuffers_.pop_back();
+	}
+
+	// Pending write jobs will be handled in writeFinishedCallback, they need to write out the
+	// buffers
+	inDelayedClose_ = true;
+	parentPendingWriteJobs() += writeDataBuffers_.size();
 }
 
 void WriteHighLevelOp::cleanup() {
@@ -541,4 +610,35 @@ void WriteHighLevelOp::cleanup() {
 		job_close(*workerJobPool(), kEmptyCallback, chunkId_, chunkType_);
 		isChunkOpen_ = false;
 	}
+}
+
+void WriteHighLevelOp::tryInstantReply() {
+	// No need to try instant reply if sealed: everything has been replied already
+	if (isSealed_ || inDelayedClose_ || isOpenWriteJobBeingProcessed()) { return; }
+
+	auto bufferLevelInstantReply = [this](std::shared_ptr<InputBuffer> &buffer) {
+		auto &writeInfoVec = buffer->getWriteInfoVector();
+		gAvailableWriteBufferingBlocks -= writeInfoVec.size() - buffer->repliedBlocks;
+		while (buffer->repliedBlocks < writeInfoVec.size()) {
+			const auto &writeInfo = writeInfoVec[buffer->repliedBlocks];
+			updateUsingWriteStatusAndReply(SAUNAFS_STATUS_OK, writeInfo.writeId);
+			buffer->repliedBlocks++;
+		}
+	};
+
+	for (auto &buff : writeDataBuffers_) {
+		if (gAvailableWriteBufferingBlocks <= 0) { return; }
+
+		if (buff->repliedBlocks == buff->currentBlocks()) { continue; }
+
+		bufferLevelInstantReply(buff);
+	}
+
+	if (gAvailableWriteBufferingBlocks <= 0 || inputBuffer_ == nullptr ||
+	    inputBuffer_->isBeingUpdated() ||
+	    inputBuffer_->repliedBlocks == inputBuffer_->currentBlocks()) {
+		return;
+	}
+
+	bufferLevelInstantReply(inputBuffer_);
 }

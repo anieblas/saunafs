@@ -106,6 +106,13 @@ void mainNetworkThreadReload(void) {
 	}
 	chunkReplicatorReload();
 
+	uint32_t prevWriteBufferingSize_mb = gWriteBufferingSize_mb;
+	gWriteBufferingSize_mb = cfg_get_minvalue<uint16_t>(
+	    "WRITE_BUFFERING_SIZE_MB", NetworkWorkerThread::kDefaultWriteBufferingSize_mb, 0);
+	int32_t blocksDiff = 1LL * (gWriteBufferingSize_mb - prevWriteBufferingSize_mb) * 1024 * 1024
+	                     / SFSCHUNKSIZE;
+	gAvailableWriteBufferingBlocks += blocksDiff;
+
 	gMaxBlocksPerHddWriteJob = cfg_get_minmaxvalue<uint16_t>(
 	    "MAX_BLOCKS_PER_HDD_WRITE_JOB", NetworkWorkerThread::kDefaultMaxBlocksPerHddWriteJob,
 	    NetworkWorkerThread::kMinBlocksPerHddWriteJob,
@@ -239,6 +246,13 @@ int mainNetworkThreadInit(void) {
 	gBgjobsCountPerNetworkWorker = cfg_get_minvalue<uint32_t>(
 	    "BGJOBSCNT_PER_NETWORK_WORKER",
 	    NetworkWorkerThread::kDefaultMaxBackgroundJobsPerNetworkWorker, 10);
+
+	uint32_t prevWriteBufferingSize_mb = gWriteBufferingSize_mb;
+	gWriteBufferingSize_mb = cfg_get_minvalue<uint16_t>(
+	    "WRITE_BUFFERING_SIZE_MB", NetworkWorkerThread::kDefaultWriteBufferingSize_mb, 0);
+	int32_t blocksDiff = 1LL * (gWriteBufferingSize_mb - prevWriteBufferingSize_mb) * 1024 * 1024
+	                     / SFSCHUNKSIZE;
+	gAvailableWriteBufferingBlocks += blocksDiff;
 
 	gMaxBlocksPerHddWriteJob = cfg_get_minmaxvalue<uint16_t>(
 	    "MAX_BLOCKS_PER_HDD_WRITE_JOB", NetworkWorkerThread::kDefaultMaxBlocksPerHddWriteJob,

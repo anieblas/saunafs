@@ -62,6 +62,8 @@ protected:
 	/// Job pool of the network worker handling the parent ChunkserverEntry.
 	JobPool *workerJobPool() const { return parent_->workerJobPool; }
 
+	uint32_t &parentPendingWriteJobs() { return parent_->pendingWriteJobs; }
+
 	/// Checks and applies closing on the parent ChunkserverEntry.
 	void checkAndApplyClosedOnParent() const { parent_->checkAndApplyClosed(); }
 
@@ -257,7 +259,11 @@ public:
 	ssize_t writeData(int sock, size_t bytesToWrite);
 
 	/// Checks if the write operation is completed.
-	bool isCompleted() const;
+	bool trySeal();
+
+	bool isSealed() const { return isSealed_; }
+
+	bool isCompleted() const { return writeDataBuffers_.empty() && isSealed_; }
 
 	/// Performs a delayed close of the write operation.
 	/// Moves input buffer to its pool if not null.
@@ -267,6 +273,8 @@ public:
 	void cleanup();
 
 protected:
+	void tryInstantReply();
+
 	/// Checks if there is an open write job being processed.
 	bool isOpenWriteJobBeingProcessed() const;
 
@@ -303,6 +311,11 @@ protected:
 	///< Number of blocks to write to the device in one write job.
 	uint16_t maxBlocksPerHddWriteJob_;
 
+	/// Indicates if the operation is in delayed close:
+	/// - no new replies issued
+	/// - decrease pending write jobs in parent on delayed close completion
+	bool inDelayedClose_ = false;
+	bool isSealed_ = false;  ///< Indicates if the write operation has ended.
 	uint32_t writeJobId_ = 0;       ///< ID of the current write job being processed
 	uint32_t writeJobWriteId_ = 0;  ///< Specific write operation from client
 	std::shared_ptr<InputBuffer> inputBuffer_ = nullptr;  ///< Buffer for the current write job
