@@ -202,7 +202,10 @@ void ChunkserverEntry::retryConnect() {
 void ChunkserverEntry::checkAndApplyClosed() {
 	if (pendingWriteJobs == 0 && readHLO_->pendingDelayedJobs() == 0 &&
 	    getBlocksHLO_->pendingDelayedJobs() == 0) {
-		if (writeHLOs_.size() == 1) { writeHLOs_.back()->cleanup(); }
+		if (writeHLOs_.size() == 1) {
+			writeHLOs_.back()->cleanup();
+			writeHLOs_.pop_back();
+		}
 		readHLO_->cleanup();
 
 		state = State::Closed;
@@ -303,11 +306,17 @@ bool ChunkserverEntry::isLastHeaderTypeWriteData() {
 
 void ChunkserverEntry::clearCompletedWriteHLO() {
 	while (!writeHLOs_.empty() && writeHLOs_.front()->isCompleted()) {
-		safs::log_info("DAVE: ({}) Cleaning up completed WriteHLO for chunkId {:016X}", __func__,
-		               writeHLOs_.front()->chunkId());
+		// safs::log_info("DAVE: ({}) Cleaning up completed WriteHLO for chunkId {:016X}", __func__,
+		//                writeHLOs_.front()->chunkId());
 		writeHLOs_.front()->cleanup();
 		writeHLOs_.pop_front();
 	}
+}
+
+void ChunkserverEntry::tryInstantReply() {
+	if (writeHLOs_.empty()) { return; }
+
+	writeHLOs_.back()->tryInstantReply();
 }
 
 void ChunkserverEntry::createAttachedWriteStatus(uint64_t targetChunkId, uint8_t status,

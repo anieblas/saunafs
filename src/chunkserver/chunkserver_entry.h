@@ -154,6 +154,7 @@ struct ChunkserverEntry {
 	~ChunkserverEntry();
 
 	void clearCompletedWriteHLO();
+	void tryInstantReply();
 
 	/// Returns whether the last header type was SAU_CLTOCS_WRITE_DATA.
 	inline bool isLastHeaderTypeWriteData();

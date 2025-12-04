@@ -549,10 +549,10 @@ bool WriteHighLevelOp::trySeal() {
 		}
 	}
 
-	if (!writeDataBuffers_.empty()) {
-		safs::log_warn("DAVE: ({}) There are still write data buffers but all blocks replied. (it is working)",
-		               __func__);
-	}
+	// if (!writeDataBuffers_.empty()) {
+	// 	safs::log_warn("DAVE: ({}) There are still write data buffers but all blocks replied. (it is working)",
+	// 	               __func__);
+	// }
 
 	// All buffers have been replied, check partially completed writes
 	isSealed_ = partiallyCompletedWrites_.empty();
@@ -627,18 +627,25 @@ void WriteHighLevelOp::tryInstantReply() {
 	};
 
 	for (auto &buff : writeDataBuffers_) {
-		if (gAvailableWriteBufferingBlocks <= 0) { return; }
-
 		if (buff->repliedBlocks == buff->currentBlocks()) { continue; }
 
+		if (gAvailableWriteBufferingBlocks + (int32_t)buff->repliedBlocks < (int32_t)buff->currentBlocks()) { return; }
+
 		bufferLevelInstantReply(buff);
+		// safs::log_warn(
+		//     "({}) Performing buffer-level instant reply for write data buffer (chunkId: {:016X}, available blocks {}).",
+		//     __func__, chunkId_, gAvailableWriteBufferingBlocks.load());
 	}
 
-	if (gAvailableWriteBufferingBlocks <= 0 || inputBuffer_ == nullptr ||
-	    inputBuffer_->isBeingUpdated() ||
-	    inputBuffer_->repliedBlocks == inputBuffer_->currentBlocks()) {
+	if (inputBuffer_ == nullptr || inputBuffer_->isBeingUpdated() ||
+	    inputBuffer_->repliedBlocks == inputBuffer_->currentBlocks() ||
+	    gAvailableWriteBufferingBlocks + (int32_t)inputBuffer_->repliedBlocks <
+	        (int32_t)inputBuffer_->currentBlocks()) {
 		return;
 	}
 
 	bufferLevelInstantReply(inputBuffer_);
+	// safs::log_warn(
+	//     "({}) Performing buffer-level instant reply for write data buffer (chunkId: {:016X}, available blocks {}).",
+	//     __func__, chunkId_, gAvailableWriteBufferingBlocks.load());
 }

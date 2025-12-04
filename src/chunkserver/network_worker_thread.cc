@@ -206,6 +206,7 @@ void NetworkWorkerThread::servePoll() {
 		ChunkserverEntry* eptr = &entry;
 
 		eptr->clearCompletedWriteHLO();
+		eptr->tryInstantReply();
 
 		if (entry.pDescPos >= 0
 				&& (pdesc[entry.pDescPos].revents & (POLLERR | POLLHUP))) {

@@ -272,9 +272,8 @@ public:
 	/// Closes chunk if open.
 	void cleanup();
 
-protected:
 	void tryInstantReply();
-
+protected:
 	/// Checks if there is an open write job being processed.
 	bool isOpenWriteJobBeingProcessed() const;
 

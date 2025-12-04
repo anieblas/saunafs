@@ -949,9 +949,12 @@ int hddChunkWriteFullBlocks(uint64_t chunkId, uint32_t version, ChunkPartType ch
 		return -SAUNAFS_ERROR_NOCHUNK;
 	}
 
+	Timer t;
 	auto *crcData = gOpenChunks.getResource(chunk->metaFD()).crcData();
 	int status = chunk->owner()->writeChunkBlocks(chunk, version, startBlock, numBlocks, crcList,
-	                                              crcData, buffer);
+		crcData, buffer);
+	// safs::log_warn("DAVE: hddChunkWriteFullBlocks called for chunkId {}, numblocks {}, version {}, type {}, disk {}, time taken {} us",
+	//                chunkId, numBlocks, version, chunkType.toString(), chunk->owner()->getPaths().c_str(), t.elapsed_us());
 	hddChunkRelease(chunk);
 
 	return status;
